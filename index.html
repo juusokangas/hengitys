@@ -541,7 +541,7 @@ function makeSummary(){
     const dt=new Date(s.start);
     t+="| "+dt.toLocaleDateString("fi-FI")+" "+dt.toLocaleTimeString("fi-FI",{hour:"2-digit",minute:"2-digit"})+" | "+(s.timeOfDay||"")+" | "+s.breathsPerRound+" × "+s.paceSec+" s | "+s.rounds.map(r=>r.retentionSec).join(" / ")+" | "+best(s)+" | "+(s.feeling||"")+" | "+(s.note||"").replace(/[\r\n|]+/g," ")+" |\n";
   });
-  t+="\n## Huomioita analyysiin\n- `start` on ISO-aikaleima (UTC). Vertaa Oura-dataan (HRV, leposyke, uni, readiness) samalta päivältä ja edelliseltä yöltä.\n- Pidätysaikojen kasvu kierrosten välillä, viikkotrendi ja olo ovat tärkeimmät mittarit.\n- `tags` sisältää valitut tuntemukset (myös muistiinpanossa).\n";
+  t+="\n## Huomioita analyysiin\n- `start` on ISO-aikaleima (UTC). Vertaa Oura-dataan (HRV, leposyke, uni, readiness) samalta päivältä ja edelliseltä yöltä.\n- `phases` kertoo jokaisen vaiheen alkamishetken (UTC): prep, breathe, hold, recover, release, rest, done.\n- Pidätysaikojen kasvu kierrosten välillä, viikkotrendi ja olo ovat tärkeimmät mittarit.\n- `tags` sisältää valitut tuntemukset (myös muistiinpanossa).\n";
   return t;
 }
 
@@ -597,7 +597,10 @@ async function advWait(fn){run.adv=false;run.canAdv=true;try{await fn()}finally{
 function advance(){if(run&&run.canAdv&&!holding){run.adv=true;run.res?.()}}
 const PAL={idle:["#2dd4bf","#3b82f6","#8b5cf6"],breathe:["#22d3ee","#14b8a6","#2563eb"],hold:["#a5b4fc","#6d28d9","#1e1b4b"],recover:["#fcd34d","#f97316","#be185d"],rest:["#6ee7b7","#0d9488","#1d4ed8"],done:["#fde68a","#f59e0b","#7c3aed"]};
 let palNow=null,palI=0;
-function phase(p){
+/* Vaiheen alkamishetki talteen (UTC), jotta harjoituksen voi kohdistaa esim. Ouran sykkeeseen */
+function mark(p,r){if(run&&cur)cur.phases.push({phase:p,...(r?{round:r}:{}),at:new Date().toISOString()})}
+function phase(p,r){
+  mark(p,r);
   document.body.dataset.phase=p;
   const k=PAL[p]?p:"idle";if(k===palNow)return;palNow=k;palI^=1;
   const [a,b,c]=PAL[k],dim=k==="hold"?.6:1,al=v=>Math.round(v*dim*255).toString(16).padStart(2,"0");
@@ -628,15 +631,15 @@ async function runSession(){
   const n=S.breaths,pace=S.pace,rounds=S.rounds,rec=S.rec;
   run={};audioInit();wakeOn();
   document.body.classList.add("live");history.pushState({live:1},"");
-  cur={id:Date.now().toString(36),start:new Date().toISOString(),breathsPerRound:n,paceSec:pace,recoverySec:rec,rounds:[]};
+  cur={id:Date.now().toString(36),start:new Date().toISOString(),breathsPerRound:n,paceSec:pace,recoverySec:rec,rounds:[],phases:[]};
   try{
     breathNoise(true);
     for(let r=1;r<=rounds;r++){
-      phase("prep");ringDots(n);orb(.55,1.5);
+      phase("prep",r);ringDots(n);orb(.55,1.5);
       ui(`Kierros ${r} / ${rounds}`,"","valmistaudu",(r===1?"Istu tai makaa. Rentouta hartiat.":"Seuraava kierros alkaa.")+" Napauta palloa, niin aloitat heti.");
       say(r===1?"Asetu mukavasti. Kierros yksi alkaa.":"Kierros "+r+".");chime(523);buzz(30);
       await advWait(async()=>{if(S.countdown)for(let c=3;c>0&&!run.adv;c--){$("#big").textContent=c;await wait(1000)}else await wait(1200)});
-      phase("breathe");$("#skipBtn").hidden=false;
+      phase("breathe",r);$("#skipBtn").hidden=false;
       let t=performance.now();
       for(let b=1;b<=n;b++){
         const left=n-b+1;
@@ -647,20 +650,20 @@ async function runSession(){
       run.skip=false;$("#skipBtn").hidden=true;
       /* uloshengitys + pidätys */
       const prev=cur.rounds.length?cur.rounds[cur.rounds.length-1].retentionSec:0;
-      phase("hold");ringArc();
+      phase("hold",r);ringArc();
       ui("Päästä ulos ja pidätä","0:00","pidätys",(kbd?"Kun tarvitset ilmaa, paina välilyöntiä tai napauta.":"Kun tarvitset ilmaa, napauta ruutua.")+(prev?" Edellinen "+fmt(prev)+".":""));
       say("Päästä ulos ja pidätä.");exhale(2.5);chime(330,2.4);buzz([60,80,60]);orb(.52,3);
       const held=await waitHold();
       cur.rounds.push({round:r,retentionSec:held});
       /* palautus */
-      phase("recover");ringArc();arcSet(1);
+      phase("recover",r);ringArc();arcSet(1);
       ui("Hengitä syvään sisään",fmt(held),"pidätit","Täytä keuhkot ja pidätä.");
       say("Hengitä syvään sisään ja pidätä.");chime(659);buzz(40);orb(.84,2.2);inhale(2.2);
       await wait(2500);hush();
       for(let i=rec;i>0;i--){ui("Pidätä",String(i),"palautus",null);arcSet((i-1)/rec,1);if(i<=3)tick();await wait(1000)}
-      ui("Päästä irti","","ulos","Rento uloshengitys.");say("Päästä irti.");chime(440);buzz(30);orb(.5,3);exhale(3);
+      mark("release",r);ui("Päästä irti","","ulos","Rento uloshengitys.");say("Päästä irti.");chime(440);buzz(30);orb(.5,3);exhale(3);
       await wait(3500);
-      if(r<rounds){phase("rest");ring.innerHTML="";ui("Hengitä vapaasti",fmt(held),"kierros "+r,"Lepää hetki. Napauta palloa, niin jatkat heti.");await advWait(()=>wait(4000))}
+      if(r<rounds){phase("rest",r);ring.innerHTML="";ui("Hengitä vapaasti",fmt(held),"kierros "+r,"Lepää hetki. Napauta palloa, niin jatkat heti.");await advWait(()=>wait(4000))}
     }
     cur.totalSec=Math.round((Date.now()-new Date(cur.start))/1000);
     breathNoise(false);$("#stopBtn").hidden=true;

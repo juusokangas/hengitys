@@ -285,6 +285,12 @@ input[type=range]::-moz-range-thumb{width:26px;height:26px;border-radius:50%;bac
       <div class="actions"><button class="btn sm" id="cSave">Tallenna ja synkkaa</button></div>
     </details>
   </div>
+  <div class="card" id="tauluCard" hidden>
+    <div class="card-h"><b>Terveystaulu</b></div>
+    <p class="muted" style="margin-top:0">Harjoitukset lähetetään myös omaan tauluusi. Google Sheets toimii kuten ennenkin.</p>
+    <p id="tauluStatus"></p>
+    <div class="actions"><button class="btn sm" id="tNow">Lähetä nyt</button><button class="btn ghost sm" id="tOff">Poista yhteys</button></div>
+  </div>
   <div class="card">
     <b>Varmuuskopio</b>
     <p class="muted">Lataa kaikki tämän laitteen harjoitukset JSON-tiedostona.</p>
@@ -523,6 +529,43 @@ $("#cLink").onclick=async()=>{
 })();
 $("#syncPill").onclick=()=>show("sync");
 
+/* ---------- Toinen tallennuspaikka (valinnainen) ----------
+   Osoite ja avain tulevat linkistä #taulu=... ja pysyvät tässä laitteessa. Lähettää vain, ei hae eikä poista mitään.
+   Google Sheets toimii tästä riippumatta. */
+let taulu={url:"",key:""},tauluSent=new Set(),tauluP=null,tauluErr="";
+try{taulu=JSON.parse(localStorage.getItem("wh_taulu")||"null")||taulu;tauluSent=new Set(JSON.parse(localStorage.getItem("wh_taulu_sent")||"[]"))}catch(e){}
+const saveTaulu=()=>{try{localStorage.setItem("wh_taulu",JSON.stringify(taulu));localStorage.setItem("wh_taulu_sent",JSON.stringify([...tauluSent]))}catch(e){}};
+function tauluSync(){
+  if(!taulu.url||!taulu.key){showTaulu();return Promise.resolve(false)}
+  if(tauluP)return tauluP.then(()=>sessions.some(s=>!tauluSent.has(s.id))&&!tauluErr?tauluSync():!tauluErr);
+  tauluP=(async()=>{
+    tauluErr="";
+    try{
+      for(const s of sessions.filter(s=>!tauluSent.has(s.id))){
+        showTaulu();
+        await fetchJSON(taulu.url,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({key:taulu.key,device:s.device||deviceName(),session:s})});
+        tauluSent.add(s.id);saveTaulu();
+      }
+      return true;
+    }catch(e){tauluErr=e.message;return false}
+  })().finally(()=>{tauluP=null;showTaulu()});
+  return tauluP;
+}
+function showTaulu(){
+  const el=$("#tauluStatus"),n=sessions.filter(s=>!tauluSent.has(s.id)).length;
+  $("#tauluCard").hidden=!taulu.url;
+  el.textContent=n?(tauluErr?"⚠️ "+tauluErr+" ":"")+n+" harjoitusta odottaa lähetystä.":"✅ Kaikki harjoitukset lähetetty.";
+}
+$("#tNow").onclick=()=>tauluSync().then(ok=>toast(ok?"Lähetetty ✅":"Lähetys ei onnistunut: "+tauluErr));
+$("#tOff").onclick=()=>{taulu={url:"",key:""};tauluSent=new Set();saveTaulu();showTaulu();toast("Yhteys poistettu tältä laitteelta")};
+(function tauluFromHash(){
+  const m=location.hash.match(/^#taulu=([\w-]+)$/);if(!m)return;
+  history.replaceState(null,"",location.pathname);
+  try{const t=JSON.parse(atob(m[1].replaceAll("-","+").replaceAll("_","/")));if(new URL(t.url).protocol!=="https:"||!t.key)throw 0;
+    taulu={url:t.url,key:t.key};tauluSent=new Set();saveTaulu();setTimeout(()=>toast("Terveystaulu yhdistetty ✅"),600)}
+  catch(e){setTimeout(()=>toast("Yhdistämislinkki ei kelpaa. Tee uusi linkki."),600)}
+})();
+
 /* ---------- Yhteenveto Claudelle ---------- */
 const best=s=>Math.max(0,...(s.rounds||[]).map(r=>r.retentionSec));
 const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
@@ -733,7 +776,7 @@ document.addEventListener("keydown",e=>{
   if(e.key==="Escape"){if(run)stop();else{const id=openSheetId();if(id&&!$("#"+id).hasAttribute("data-lock"))closeSheet(id)}}
 });
 window.addEventListener("popstate",()=>{if(run&&!run.abort)stop()});
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){if(run)wakeOn();if(pending())cloudSync()}});
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){if(run)wakeOn();if(pending())cloudSync();if(taulu.url)tauluSync()}});
 
 /* ---------- Lopetus ---------- */
 const FEEL=[["1","😩","Raskas"],["2","😕","Vaisu"],["3","😐","Tasainen"],["4","🙂","Hyvä"],["5","🤩","Mahtava"]];
@@ -764,7 +807,7 @@ $("#saveBtn").onclick=async()=>{
   cur.device=deviceName();
   sessions.push(cur);localSave();cur=null;
   closeSheet("endSheet");render();renderHome();
-  const ok=await writeFolder();updateSyncStatus();
+  const ok=await writeFolder();updateSyncStatus();tauluSync();
   if(cloud.url){const c=await cloudSync();toast(c?"Tallennettu ja synkattu ☁️":"Tallennettu. Lähtee pilveen, kun yhteys palaa.")}
   else toast(ok?"Tallennettu":"Tallennettu tälle laitteelle. Ota pilvisynkka käyttöön Synkka-välilehdellä, jotta Claude näkee datan.",5500);
 };
@@ -836,8 +879,8 @@ function show(v){$$("nav.tabs button").forEach(x=>x.classList.toggle("on",x.data
 $$("nav.tabs button").forEach(b=>b.onclick=()=>show(b.dataset.v));
 buildSettings();idle();renderHome();
 if(!LS.get("wh_warned",null))openSheet("warnSheet");
-initFolder().then(()=>{render();renderHome()}).then(()=>{if(cloud.url)cloudSync()});
-window.addEventListener("online",()=>{if(cloud.url)cloudSync()});
+initFolder().then(()=>{render();renderHome()}).then(async()=>{if(cloud.url)await cloudSync();tauluSync()});
+window.addEventListener("online",async()=>{if(cloud.url)await cloudSync();tauluSync()});
 window.addEventListener("offline",updPill);
 if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
 </script>
